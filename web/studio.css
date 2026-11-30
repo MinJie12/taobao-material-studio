@@ -17,7 +17,7 @@
 .studio-sidebar h2 { font-size: 14px; margin: 0 0 14px; }
 .studio-sidebar p { overflow-wrap: anywhere; }
 .studio-layer-list { display: grid; gap: 6px; }
-.studio-layer-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+.studio-layer-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px; align-items: center; }
 .studio-layer-actions { display: grid; grid-template-rows: 1fr 1fr; gap: 2px; }
 .studio-layer-actions .btn { padding: 2px 5px; font-size: 11px; }
 .studio-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
@@ -39,6 +39,12 @@
 .studio-layer-button:disabled { color: var(--muted); cursor: default; }
 .studio-library-panel { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
 .studio-library-panel h2 { margin-bottom: 6px; }
+.studio-layer-row.is-hidden-layer { opacity: .58; }
+.decoration-swatch { display: inline-block; width: 29px; height: 12px; border-radius: 3px; border: 1px solid #0002; }
+.decoration-swatch.badge { border-radius: 9px; background: #843b52; }
+.decoration-swatch.bar { background: #365e57; }
+.decoration-swatch.gradient { background: linear-gradient(#292331, transparent); }
+.decoration-swatch.callout { background: linear-gradient(160deg, #34313a 45%, white 45% 55%, #34313a 55%); }
 .studio-library-panel .field { margin: 8px 0; }
 .studio-assets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; max-height: 32vh; overflow: auto; padding: 2px; }
 .studio-asset {

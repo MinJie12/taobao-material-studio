@@ -89,14 +89,14 @@ def main_image_design(task_id: str, kind: str, slot: int):
                 return ok(project)
             elif data.get("action") == "preview-layer":
                 image = main_design.preview(task_id, kind, slot, expected, data.get("layer"), data.get("change"),
-                                            from_template=data.get("fromTemplate") is True)
+                                            from_template=data.get("fromTemplate") is True, addition=data.get("addition"))
                 buffer = io.BytesIO()
                 image.save(buffer, format="PNG")
                 buffer.seek(0)
                 return send_file(buffer, mimetype="image/png", max_age=0)
             else:
                 record = main_design.save(task_id, kind, slot, expected, data.get("layers"), data.get("order"), data.get("removed"),
-                                          from_template=data.get("fromTemplate") is True)
+                                          from_template=data.get("fromTemplate") is True, additions=data.get("additions"))
     except FileNotFoundError as exc:
         return fail(str(exc), 404)
     except main_design.DesignConflict as exc:
@@ -675,15 +675,19 @@ def analyze_keywords(task_id: str):
         if not product_title:
             return fail("请填写自定义商品标题")
     image_tags = data.get("imageTags") or meta.get("keywords", {}).get("imageTags") or {}
-    color_tags = keywords.analyze_task_colors(task_id, storage.scan_raw(task_id))
+    raw_groups = storage.scan_raw(task_id)
+    color_tags = keywords.analyze_task_colors(task_id, raw_groups)
     analysis = keywords.analyze(list(titles or []), product_title, image_tags, color_tags)
     analysis["colorTags"] = color_tags
     if new_product:
         facts = str(data.get("titleFacts") or "")[:800]
         preferred = data.get("words")
+        evidence = keywords.detail_title_evidence(task_id, product_title, titles, raw_groups)
+        analysis["titleEvidence"] = evidence
         analysis["titles"] = keywords.recommend_new_titles(
             product_title, list(titles or []), facts,
             [word for word in preferred if isinstance(word, str)] if isinstance(preferred, list) else None,
+            evidence=evidence,
         )
 
     def _update(meta_obj):
@@ -702,6 +706,7 @@ def analyze_keywords(task_id: str):
         })
         if new_product:
             store["titleFacts"] = facts
+            store["titleEvidence"] = evidence
             if store.get("selectedTitle") not in {item["title"] for item in analysis["titles"]}:
                 store["selectedTitle"] = ""
         storage.add_log(meta_obj, f"关键词分析完成：{len(titles or [])} 条竞品标题")

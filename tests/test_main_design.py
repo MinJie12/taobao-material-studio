@@ -49,6 +49,45 @@ class MainDesignTests(unittest.TestCase):
         self.assertEqual(original, (self.root / self.source).read_bytes())
         self.assertEqual(mobile, (self.root / generated["mobile"]["file"]).read_bytes())
 
+    def test_text_visibility_and_added_layers_survive_save_and_reload(self):
+        generated = self.generate()
+        mobile = (self.root / generated["mobile"]["file"]).read_bytes()
+        data = self.client.get(self.endpoint).get_json()["data"]
+        layers = data["record"]["editor"]["layers"]
+        by_name = {layer["name"]: layer for layer in layers}
+        headline = by_name["品质好物"]
+        photo = next(layer for layer in layers if layer["replaceable"])
+        self.assertEqual("品质好物", headline["text"]["content"])
+        self.assertTrue(by_name["精选"]["text"]["badge"])
+        text = {"content": "轻盈透气", "size": 28, "color": "#112233", "pixelWidth": 180, "pixelHeight": 45}
+        geometry = {"width": 180, "height": 45, "left": 20, "top": 30}
+        additions = {"new-note": {"kind": "text"}, "new-bar": {"kind": "decoration", "preset": "bar"},
+                     "new-photo": {"kind": "image"}}
+        draft = {**geometry, "text": text}
+        preview = self.client.post(self.endpoint, json={
+            "action": "preview-layer", "revision": data["revision"], "layer": "new-note",
+            "addition": additions["new-note"], "change": draft,
+        })
+        self.assertEqual(200, preview.status_code)
+        with Image.open(io.BytesIO(preview.data)) as image:
+            self.assertIsNotNone(image.getbbox())
+        changes = {headline["id"]: draft, by_name["模板装饰"]["id"]: {"visible": False},
+                   "new-note": draft, "new-bar": {**geometry, "visible": False},
+                   "new-photo": {**geometry, "asset": self.source}}
+        order = [layer["id"] for layer in layers] + list(additions)
+        saved = self.client.post(self.endpoint, json={
+            "revision": data["revision"], "layers": changes, "additions": additions, "order": order,
+        })
+        self.assertEqual(200, saved.status_code, saved.get_json())
+        record = self.client.get(self.endpoint).get_json()["data"]["record"]
+        reopened = record["editor"]["layers"]
+        current = {layer["id"]: layer for layer in reopened}
+        self.assertEqual("轻盈透气", current[headline["id"]]["text"]["content"])
+        self.assertFalse(current[by_name["模板装饰"]["id"]]["visible"])
+        self.assertFalse(current["new-bar"]["visible"])
+        self.assertEqual(self.source, current["new-photo"]["asset"])
+        self.assertTrue(all((self.root / layer["file"]).is_file() for layer in reopened))
+
         current = self.client.get(self.endpoint).get_json()["data"]
         changed = (self.root / record["file"]).read_bytes()
         restore = self.client.post(self.endpoint, json={

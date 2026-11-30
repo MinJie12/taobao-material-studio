@@ -110,6 +110,44 @@ class ImageEditUpgradeTests(unittest.TestCase):
 
 
 class NewProductTitleTests(unittest.TestCase):
+    def test_recommendations_combine_same_category_references_with_detail_image_evidence(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(storage.config, "TASKS_DIR", Path(temp_dir) / "tasks"):
+                task = storage.create_task(title="瑜伽裤")["id"]
+                write_image(storage.task_path(task) / "raw/detail/product.jpg")
+                settings = {"ai": {"enabled": True, "provider": "ollama", "vision_model": "test-vision"}}
+                competitors = ["日常休闲瑜伽裤普拉提运动风防水速干", "通勤简约瑜伽裤",
+                               "百搭瑜伽裤基础款", "出游度假连衣裙"]
+                endpoint = f"/api/tasks/{task}/keywords/analyze"
+                client = flask_app.test_client()
+                with patch.object(storage.config, "load_settings", return_value=settings), patch(
+                    "core.ai.match_detail_words", return_value=["高腰", "直筒", "侧边口袋", "黑色"],
+                ) as vision:
+                    response = client.post(endpoint, json={
+                        "newProduct": True, "productTitle": "瑜伽裤", "titles": competitors,
+                    })
+                self.assertEqual(200, response.status_code, response.get_json())
+                self.assertEqual(1, len(vision.call_args.args[0]))
+                data = response.get_json()["data"]
+                self.assertEqual("used", data["titleEvidence"]["status"])
+                self.assertNotIn("度假", data["titleEvidence"]["reference"])
+                self.assertEqual(5, len({item["title"] for item in data["titles"]}))
+                self.assertTrue(any(item["visualWords"] and item["referenceWords"] for item in data["titles"]))
+                self.assertTrue(all(item["length"] <= 30 and "瑜伽裤" in item["title"] for item in data["titles"]))
+                self.assertTrue(all("速干" not in item["title"] and "防水" not in item["title"] for item in data["titles"]))
+
+    def test_unavailable_visual_model_still_uses_competitor_reference_words(self):
+        from core import keywords
+
+        with patch.object(storage.config, "load_settings", return_value={"ai": {"enabled": False}}):
+            evidence = keywords.detail_title_evidence(
+                "unused", "瑜伽裤", ["通勤简约瑜伽裤", "防晒防水瑜伽裤"], {"detail": ["raw/detail/example.jpg"]},
+            )
+        result = keywords.recommend_new_titles("瑜伽裤", ["通勤简约瑜伽裤"], evidence=evidence)
+        self.assertEqual("offline", evidence["status"])
+        self.assertTrue(any(item["referenceWords"] for item in result))
+        self.assertTrue(all("防水" not in item["title"] for item in result))
+
     def test_recommendations_use_verified_phrases_and_save_five_distinct_titles(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             with patch.object(storage.config, "TASKS_DIR", Path(temp_dir) / "tasks"):

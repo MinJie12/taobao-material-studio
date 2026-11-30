@@ -6,7 +6,7 @@ import re
 import threading
 from collections import Counter
 
-from . import config, imaging
+from . import ai, config, imaging, storage
 
 _ENGINE = None
 _ENGINE_LOCK = threading.RLock()
@@ -440,9 +440,56 @@ def generate_titles_from_words(words: list[str], product_title: str = "", count:
 
 NEW_TITLE_LIMIT = 30
 NEW_TITLE_COUNT = 5
+VISUAL_TITLE_WORDS = frozenset(
+    "高腰 直筒 阔腿 宽松 修身 紧身 收腰 开叉 口袋 侧边口袋 拉链 纽扣 抽绳 松紧腰 拼接 "
+    "印花 刺绣 撞色 渐变 镂空 翻领 立领 连帽 圆领 V领 方领 一字领 泡泡袖 长袖 短袖 无袖 "
+    "百褶 纯色 条纹 格纹 黑色 白色 灰色 蓝色 米色 杏色 卡其色".split()
+)
+REFERENCE_TITLE_WORDS = frozenset(
+    "日常 通勤 休闲 百搭 简约 运动 运动风 出游 旅行 度假 上班 逛街 居家 复古 气质 基础款".split()
+)
 
 
-def recommend_new_titles(product_title: str, competitors: list[str], facts: str = "", preferred: list[str] | None = None) -> list[dict]:
+def detail_title_evidence(task_id: str, product_title: str, competitors: list[str], groups: dict) -> dict:
+    engine = get_engine()
+    core = [word for word in engine.dictionary_hits(product_title)
+            if engine.term_category[word] == "core"]
+    # Prefer the most specific category over a substring such as 裤子 or 卫衣.
+    core = [word for word in core if not any(word != other and word in other for other in core)]
+    related = [title for title in dict.fromkeys(competitors)
+               if product_title in title or any(word.casefold() in title.casefold() for word in core)]
+    counts = Counter(word for title in related for word in REFERENCE_TITLE_WORDS if word in title)
+    reference = sorted(counts, key=lambda word: (-counts[word], -len(word), word))[:10]
+    visual_counts = Counter(word for title in related for word in VISUAL_TITLE_WORDS
+                            if word.casefold() in title.casefold())
+    vocabulary = sorted(VISUAL_TITLE_WORDS, key=lambda word: (-visual_counts[word], word))
+    sources = groups.get("detail") or []
+    if not sources:
+        return {"status": "no_detail", "visual": [], "reference": reference}
+    settings = config.load_settings().get("ai", {})
+    if not settings.get("enabled") or settings.get("provider") != "ollama" or not settings.get("vision_model"):
+        return {"status": "offline", "visual": [], "reference": reference}
+    root = storage.task_path(task_id)
+    count = min(6, len(sources))
+    picks = [sources[index * (len(sources) - 1) // max(1, count - 1)] for index in range(count)]
+    images = []
+    for source in picks:
+        path = (root / source).resolve()
+        if not path.is_relative_to(root / "raw" / "detail"):
+            continue
+        try:
+            image = imaging.load_detail_image(path)
+            image.thumbnail((768, 1024), imaging.RESAMPLE)
+            images.append(image)
+        except (OSError, ValueError):
+            continue
+    matched = ai.match_detail_words(images, vocabulary, settings) if images else None
+    return {"status": "used" if matched is not None else "offline",
+            "visual": (matched or [])[:12], "reference": reference}
+
+
+def recommend_new_titles(product_title: str, competitors: list[str], facts: str = "",
+                         preferred: list[str] | None = None, *, evidence: dict | None = None) -> list[dict]:
     """Rank confirmed phrases using competitor wording, then combine within the length limit."""
     engine = get_engine()
     ignored = {"新品", "新款", "新上市", "新品上市", "上新"}
@@ -472,7 +519,8 @@ def recommend_new_titles(product_title: str, competitors: list[str], facts: str 
     competitors = list(dict.fromkeys(title.casefold().strip() for title in competitors if title.strip()))[:300]
     preferred = {word.casefold() for word in (preferred or [])}
     words = {}
-    for word in [*title_words, *fact_words]:
+    evidence = evidence or {}
+    for word in [*title_words, *fact_words, *evidence.get("visual", []), *evidence.get("reference", [])]:
         word = word.strip()
         key = word.casefold()
         if key in words or key in ignored or not 1 <= len(word) <= NEW_TITLE_LIMIT:
@@ -522,6 +570,8 @@ def recommend_new_titles(product_title: str, competitors: list[str], facts: str 
                         continue
                     key = (size, anchored or word == anchor)
                     weight = 2 + priorities.get(category, 0) + min(6, hits) * 2 + int(picked) * 3
+                    if word in evidence.get("visual", []):
+                        weight += 4
                     choices = combinations.get(key, []) + [(score + weight, (*parts, separator + word))]
                     combinations[key] = sorted(choices, reverse=True)[:8]
         ranked = sorted(
@@ -536,7 +586,10 @@ def recommend_new_titles(product_title: str, competitors: list[str], facts: str 
             if key in seen or banned or brands:
                 continue
             seen.add(key)
-            results.append({"title": title, "length": length, "source": label, "words": [part.strip() for part in parts]})
+            used = [part.strip() for part in parts]
+            results.append({"title": title, "length": length, "source": label, "words": used,
+                            "visualWords": [word for word in used if word in evidence.get("visual", [])],
+                            "referenceWords": [word for word in used if word in evidence.get("reference", [])]})
             break
     return results
 

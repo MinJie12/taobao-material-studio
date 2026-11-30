@@ -91,23 +91,30 @@ def _place_product(ctx: dict, canvas: Image.Image, photo: Image.Image, x=0, y=0,
         if mask is not None:
             photo = photo.convert("RGBA")
             photo.putalpha(mask)
-        ctx["layers"].append((name, photo, x, y, False))
+        ctx["layers"].append((name, photo, x, y, False, {}))
     else:
         canvas.paste(photo, (x, y), mask)
 
 
-def _element_surface(ctx: dict, draw, name: str):
+def _element_surface(ctx: dict, draw, name: str, text=None):
     if "layers" not in ctx:
         return draw
     layer = Image.new("RGBA", ctx["size"])
-    ctx["elements"].append((name, layer))
+    ctx["elements"].append((name, layer, {"text": text} if text else {}))
     return _draw(layer)
 
 
-def _headline(ctx: dict, draw, xy, lines, font, fill, line_height, **options):
-    label = ctx["headline"] or "主标题"
+def _text_element(content, font, fill, *, badge=False, bold=True):
+    return {"content": content, "size": min(240, max(8, getattr(font, "size", 20))),
+            "color": "#%02x%02x%02x" % tuple(fill[:3]), "badge": badge, "bold": bold}
+
+
+def _headline(ctx: dict, draw, xy, lines, font, fill, line_height, *, field="headline", **options):
+    content = ctx[field] or "\n".join(lines)
+    label = content or ("副标题" if field == "subhead" else "主标题")
     return imaging.draw_text_lines(
-        _element_surface(ctx, draw, label), xy, lines, font, fill, line_height, **options,
+        _element_surface(ctx, draw, label, _text_element(content, font, fill, bold=field != "subhead")),
+        xy, lines, font, fill, line_height, **options,
     )
 
 
@@ -115,13 +122,13 @@ def main_composition(template: str, ctx: dict) -> tuple[Image.Image, list]:
     ctx = {**ctx, "layers": [], "elements": []}
     decorations = RENDERERS[template](ctx)
     canvas = Image.new("RGBA", ctx["size"], (255, 255, 255) if template == "white" else ctx["bg"])
-    overlays = [("模板装饰", decorations, False), *((name, image, False) for name, image in ctx["elements"])]
+    overlays = [("模板装饰", decorations, {}), *ctx["elements"]]
     layers = ctx["layers"]
-    for name, image, locked in overlays:
+    for name, image, extra in overlays:
         bounds = image.getbbox()
         if bounds:
-            layers.append((name, image.crop(bounds), bounds[0], bounds[1], locked))
-    for _, image, x, y, _ in layers:
+            layers.append((name, image.crop(bounds), bounds[0], bounds[1], False, extra))
+    for _, image, x, y, _, _ in layers:
         canvas.alpha_composite(image.convert("RGBA"), (x, y))
     return canvas.convert("RGB"), layers
 
@@ -182,11 +189,14 @@ def _draw_badge(
     y: int | None = None,
     fill=None,
     text_fill=(255, 255, 255),
+    ctx=None,
 ) -> tuple[int, int, int, int] | None:
     if not text:
         return None
     width, height = size
     font = imaging.get_font(imaging.font_path(True), max(14, int(width * 0.023)))
+    if ctx is not None:
+        draw = _element_surface(ctx, draw, text, _text_element(text, font, text_fill, badge=True))
     tw, th = imaging.text_metrics(draw, str(text), font)
     pad_x = max(12, int(width * 0.018))
     box_w = tw + pad_x * 2
@@ -225,14 +235,14 @@ def render_split(ctx: dict) -> Image.Image:
             font2, lines2, lh2 = imaging.fit_text(
                 draw, ctx["subhead"], False, text_w, int(height * 0.06), int(width * 0.034), 16, 1
             )
-            y = imaging.draw_text_lines(draw, (x, y + int(height * 0.014)), lines2, font2, _body_color(ctx), lh2)
+            y = _headline(ctx, draw, (x, y + int(height * 0.014)), lines2, font2, _body_color(ctx), lh2, field="subhead")
         draw.rectangle([x, y + int(height * 0.012), x + int(width * 0.07), y + int(height * 0.012) + 5], fill=accent)
         _draw_bullets(
             draw, x, y + int(height * 0.032), text_w, ctx["bullets"], int(width * 0.027), _body_color(ctx), accent,
             max_items=2, max_lines=1,
         )
         if ctx["badge"]:
-            _draw_badge(_element_surface(ctx, draw, ctx["badge"]), (width, height), ctx["badge"], accent, y=int(height * 0.035))
+            _draw_badge(draw, (width, height), ctx["badge"], accent, y=int(height * 0.035), ctx=ctx)
         _draw_footer(draw, (width, height), ctx["footer"], accent, _body_color(ctx))
         return canvas
 
@@ -251,14 +261,14 @@ def render_split(ctx: dict) -> Image.Image:
         font2, lines2, lh2 = imaging.fit_text(
             draw, ctx["subhead"], False, text_w, int(height * 0.12), int(width * 0.036), 18, 2
         )
-        y = imaging.draw_text_lines(draw, (x, y + int(height * 0.018)), lines2, font2, _body_color(ctx), lh2)
+        y = _headline(ctx, draw, (x, y + int(height * 0.018)), lines2, font2, _body_color(ctx), lh2, field="subhead")
     draw.rectangle([x, y + int(height * 0.024), x + int(width * 0.07), y + int(height * 0.024) + 5], fill=accent)
     _draw_bullets(
         draw, x, y + int(height * 0.05), text_w, ctx["bullets"], int(width * 0.027), _body_color(ctx), accent,
         max_items=3, max_lines=1,
     )
     if ctx["badge"]:
-        _draw_badge(_element_surface(ctx, draw, ctx["badge"]), (width, height), ctx["badge"], accent, x=x, y=int(height * 0.78))
+        _draw_badge(draw, (width, height), ctx["badge"], accent, x=x, y=int(height * 0.78), ctx=ctx)
     _draw_footer(draw, (width, height), ctx["footer"], accent, _body_color(ctx))
     return canvas
 
@@ -285,16 +295,16 @@ def render_overlay(ctx: dict) -> Image.Image:
         font2, lines2, lh2 = imaging.fit_text(
             draw, ctx["subhead"], False, text_w, int(height * 0.10), int(width * 0.032), 16, 2
         )
-        y = imaging.draw_text_lines(
-            draw, (x, y + int(height * 0.012)), lines2, font2, (255, 255, 255, 235), lh2, shadow=True
+        y = _headline(
+            ctx, draw, (x, y + int(height * 0.012)), lines2, font2, (255, 255, 255, 235), lh2, field="subhead", shadow=True
         )
     if ctx["badge"]:
         font_b = imaging.get_font(imaging.font_path(True), max(14, int(width * 0.023)))
         tw, _ = imaging.text_metrics(draw, ctx["badge"], font_b)
         pad = max(12, int(width * 0.018))
         _draw_badge(
-            _element_surface(ctx, draw, ctx["badge"]), (width, height), ctx["badge"], accent,
-            x=width - int(width * 0.05) - tw - pad * 2, y=int(height * 0.05),
+            draw, (width, height), ctx["badge"], accent,
+            x=width - int(width * 0.05) - tw - pad * 2, y=int(height * 0.05), ctx=ctx,
         )
     bullets = (ctx["bullets"] or [])[:3]
     if bullets or ctx["footer"]:
@@ -336,7 +346,7 @@ def render_annotate(ctx: dict) -> Image.Image:
         font2, lines2, lh2 = imaging.fit_text(
             draw, ctx["subhead"], False, int(width * 0.88), int(height * 0.07), int(width * 0.028), 14, 1
         )
-        imaging.draw_text_lines(draw, (x, y + int(height * 0.01)), lines2, font2, (255, 255, 255, 230), lh2, shadow=True)
+        _headline(ctx, draw, (x, y + int(height * 0.01)), lines2, font2, (255, 255, 255, 230), lh2, field="subhead", shadow=True)
     mobile = _is_mobile((width, height))
     if mobile:
         ellipse = (int(width * 0.20), int(height * 0.44), int(width * 0.84), int(height * 0.74))
@@ -394,15 +404,16 @@ def render_band(ctx: dict) -> Image.Image:
         font2, lines2, lh2 = imaging.fit_text(
             draw, ctx["subhead"], False, int(width * 0.72), int(height * 0.045), int(width * 0.026), 13, 1
         )
-        imaging.draw_text_lines(
-            draw, (x, band_h - int(height * 0.028) - lh2), lines2, font2, (255, 255, 255, 225), lh2
+        _headline(
+            ctx, draw, (x, band_h - int(height * 0.028) - lh2), lines2, font2, (255, 255, 255, 225), lh2, field="subhead"
         )
     badge_text = ctx["badge"] or "面料细节"
     font_b = imaging.get_font(imaging.font_path(True), max(12, int(width * 0.02)))
     tw, _ = imaging.text_metrics(draw, badge_text, font_b)
     pad = max(10, int(width * 0.014))
     box = (width - int(width * 0.05) - tw - pad * 2, int(height * 0.035), width - int(width * 0.05), int(height * 0.035) + int(height * 0.042))
-    imaging.draw_pill(_element_surface(ctx, draw, badge_text), box, (255, 255, 255, 38), badge_text, font_b, (255, 255, 255), outline=(255, 255, 255, 120), outline_width=2)
+    badge_meta = _text_element(badge_text, font_b, (255, 255, 255), badge=True)
+    imaging.draw_pill(_element_surface(ctx, draw, badge_text, badge_meta), box, (255, 255, 255, 38), badge_text, font_b, (255, 255, 255), outline=(255, 255, 255, 120), outline_width=2)
     photo_box = (0, band_h, width, height - bottom_h)
     photo = _photo_for(ctx, (width, photo_box[3] - photo_box[1]), ctx["photo_mode"], bg)
     _place_product(ctx, canvas, photo, y=band_h)
@@ -446,7 +457,7 @@ def render_grid(ctx: dict) -> Image.Image:
     if ctx["subhead"]:
         font2 = imaging.get_font(imaging.font_path(False), max(13, int(width * 0.025)))
         tw, _ = imaging.text_metrics(draw, ctx["subhead"], font2)
-        draw.text(((width - tw) // 2, subhead_y), ctx["subhead"], font=font2, fill=_body_color(ctx))
+        _headline(ctx, draw, ((width - tw) // 2, subhead_y), [ctx["subhead"]], font2, _body_color(ctx), font2.size, field="subhead")
     draw.rectangle([width // 2 - int(width * 0.03), line_y, width // 2 + int(width * 0.03), line_y + 5], fill=accent)
     items = list(ctx.get("color_items") or [])
     if not items:

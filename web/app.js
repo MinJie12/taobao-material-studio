@@ -2685,6 +2685,7 @@ function initKeywordDraft() {
       bannedFound: kw.bannedFound || [],
       brandFound: kw.brandFound || [],
       stats: kw.stats || {},
+      titleEvidence: kw.titleEvidence,
     };
     if (!state.selectedWords.size) {
       Object.values(kw.categories || {}).forEach((category) => {
@@ -2707,7 +2708,7 @@ async function renderKeywords() {
         <label class="field"><span>自定义商品标题</span><input id="kwProductTitle" maxlength="300" value="${esc(draft.productTitle)}"></label>
         <label class="field"><span>已确认的商品属性（选填，用逗号分隔）</span><input id="kwTitleFacts" maxlength="800" value="${esc(draft.titleFacts)}" placeholder="例如 高腰直筒版型，侧边口袋，日常通勤"></label>
         <textarea id="kwText" rows="6" placeholder="竞品标题一行一条，例如：高腰显瘦瑜伽裤女夏季薄款外穿打底裤">${esc(draft.text)}</textarea>
-        <div class="small muted mt-8">竞品标题用于参考关键词频次。推荐标题使用自定义标题和已确认属性，优先凑足 30 字。</div>
+        <div class="small muted mt-8">填写商品名称并粘贴同类竞品标题。系统会从竞品补充场景和风格词。启用本地 Ollama 视觉模型后，还会结合当前商品的详情原图推荐外观和结构词。</div>
       </div>
     </div>
     <div id="kwResults"></div>
@@ -2768,16 +2769,24 @@ function renderKeywordResults() {
         <div class="tc-body">
           <input class="title-text" data-title-index="${index}" value="${esc(item.title)}">
           <div class="tc-meta"><span class="title-length">${Array.from(item.title).length} / 30 字</span> · ${esc(item.source || '')}</div>
+          ${item.visualWords?.length ? `<div class="tc-meta">详情图推断：${esc(item.visualWords.join('、'))}</div>` : ''}
+          ${item.referenceWords?.length ? `<div class="tc-meta">竞品参考词：${esc(item.referenceWords.join('、'))}</div>` : ''}
         </div>
       </div>`;
   }).join('');
+  const evidence = analysis.titleEvidence;
+  const evidenceNote = evidence?.status === 'used'
+    ? (evidence.visual.length ? '已参考详情图。图像推断和竞品参考词请在选用前核对。' : '已查看详情图，未找到明确可用的外观词。')
+    : evidence?.status === 'no_detail' ? '当前商品没有详情原图，本次使用标题和竞品参考词。'
+      : evidence?.status === 'offline' ? '本地视觉模型未启用或不可用，本次使用标题和竞品参考词。' : '';
   const warnings = [];
   if ((analysis.bannedFound || []).length) warnings.push(`<div class="alert alert-warn">检测到敏感词：${esc(analysis.bannedFound.join('、'))}，请人工确认。</div>`);
   if ((analysis.brandFound || []).length) warnings.push(`<div class="alert alert-warn">疑似品牌词：${esc(analysis.brandFound.join('、'))}，建议从标题中去掉。</div>`);
   container.innerHTML = `
     <div class="card">
       <div class="card-head"><h3>新品标题推荐</h3></div>
-      <div class="card-body">${titles || '<div class="small muted">暂无候选标题</div>'}
+      <div class="card-body">${evidenceNote ? `<p class="small muted">${esc(evidenceNote)}</p>` : ''}
+        ${titles || '<div class="small muted">暂无候选标题</div>'}
         ${(state.keywordDraft.titles.length < 5 || state.keywordDraft.titles.some((item) => item.length < 30))
           ? '<p class="small muted">补充真实材质、版型、用途等属性，可生成更多接近 30 字的候选。</p>' : ''}
       </div>
@@ -2786,7 +2795,7 @@ function renderKeywordResults() {
     <div class="card">
       <div class="card-head">
         <h3>分类词表 <span class="sub">点击词条可选择，蓝框为已选</span></h3>
-        <button class="btn btn-secondary btn-sm" id="genTitlesBtn">优先使用选中的已确认词</button>
+        <button class="btn btn-secondary btn-sm" id="genTitlesBtn">优先使用选中的可用词</button>
       </div>
       <div class="card-body">
         <div class="grid grid-3">${categoryHtml}</div>

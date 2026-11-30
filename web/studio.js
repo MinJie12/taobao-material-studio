@@ -68,18 +68,22 @@ function readGeometry(object) {
     opacity: Math.round(object.opacity * 100),
     asset: object.layerAsset || '',
     edits: object.layerEdits || [],
+    visible: object.visible,
+    ...(object.layerTextChange ? { text: object.layerTextChange } : {}),
   };
 }
 
 function setGeometry(object, values) {
   const asset = values.asset || '';
   const edits = values.edits || [];
-  const imageKey = edits.length ? JSON.stringify([asset, edits]) : asset;
+  const imageKey = values.text ? JSON.stringify(values.text) : edits.length ? JSON.stringify([asset, edits]) : asset;
   if (object.layerImages && object.layerImageKey !== imageKey) object.setElement(object.layerImages.get(imageKey));
   object.set({
     left: values.left, top: values.top,
     scaleX: values.width / object.width, scaleY: values.height / object.height,
     opacity: (values.opacity ?? 100) / 100,
+    visible: values.visible !== false,
+    layerTextChange: values.text || null,
     layerAsset: asset,
     layerEdits: edits,
     layerImageKey: imageKey,
@@ -91,6 +95,8 @@ function snapshot() {
   const objects = studio.canvas.getObjects();
   return JSON.stringify({
     fromTemplate,
+    additions: Object.fromEntries(objects.filter((object) => object.layerAddition)
+      .map((object) => [object.layerId, object.layerAddition])),
     layers: Object.fromEntries(objects.filter((object) => object.selectable)
       .map((object) => [object.layerId, readGeometry(object)])),
     order: objects.map((object) => object.layerId),
@@ -122,11 +128,16 @@ function setOrder(order) {
 function editLayer(object, focusTools = false) {
   if (studio.busy) return;
   clearSelection();
+  if (!object.visible) {
+    status('请先勾选显示这个图层');
+    return;
+  }
   studio.canvas.setActiveObject(object);
   studio.canvas.requestRenderAll();
   syncControls();
   if (focusTools) {
-    const target = object.layerReplaceable ? el('studioCutout') : fields.elements.namedItem('width');
+    const target = object.layerText ? el('studioTextContent')
+      : object.layerReplaceable ? el('studioCutout') : fields.elements.namedItem('width');
     target.focus();
     target.scrollIntoView({ block: 'nearest' });
   }
@@ -284,19 +295,8 @@ async function editProduct(edit) {
   syncControls();
   status('正在处理商品图…');
   try {
-    const response = await fetch(endpoint, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'preview-layer', revision: studio.data.revision,
-        layer: object.layerId.replace(/^template:/, ''), change, fromTemplate }),
-    });
-    if (!response.ok) throw new Error((await response.json()).error || '无法处理商品图');
-    const url = URL.createObjectURL(await response.blob());
-    try {
-      const image = await loadImageUrl(url);
-      object.layerImages.set(JSON.stringify([change.asset, change.edits]), image.getElement());
-    } finally {
-      URL.revokeObjectURL(url);
-    }
+    const image = await previewPixels(object.layerId, change, object.layerAddition);
+    object.layerImages.set(JSON.stringify([change.asset, change.edits]), image.getElement());
     clearSelection();
     commit(object, change);
   } catch (error) {
@@ -356,11 +356,33 @@ function syncControls() {
   fields.classList.toggle('hidden', !active || Boolean(selection));
   el('studioSelection').textContent = active ? active.layerName : '选择图层后可调整位置和尺寸。';
   for (const [id, button] of studio.buttons) {
+    const object = studio.objects.get(id);
+    const row = button.closest('.studio-layer-row');
+    const visibility = row.querySelector('.studio-layer-visibility');
+    visibility.checked = object.visible;
+    visibility.disabled = studio.busy || !object.selectable;
+    row.classList.toggle('is-hidden-layer', !object.visible);
     button.setAttribute('aria-pressed', String(active?.layerId === id));
-    button.closest('.studio-layer-row').querySelectorAll('[data-layer-action]').forEach((action) => {
+    row.querySelectorAll('[data-layer-action]').forEach((action) => {
       action.disabled = studio.busy;
     });
   }
+  const text = active?.layerTextChange || active?.layerText;
+  el('studioTextTools').classList.toggle('hidden', !text || !!selection);
+  el('studioTextTools').querySelectorAll('input, textarea, button').forEach((input) => { input.disabled = studio.busy; });
+  const textKey = active?.layerId + ':' + JSON.stringify(text);
+  if (text && el('studioTextTools').dataset.textKey !== textKey) {
+    el('studioTextContent').value = text.content;
+    el('studioTextSize').value = text.size;
+    el('studioTextColor').value = text.color;
+  }
+  el('studioTextTools').dataset.textKey = textKey;
+  el('studioAddText').disabled = studio.busy || !studio.canvas;
+  const presets = new Map(stack.filter((object) => object.layerPreset).map((object) => [object.layerPreset, object]));
+  document.querySelectorAll('[data-decoration]').forEach((input) => {
+    input.disabled = studio.busy;
+    input.checked = !!presets.get(input.dataset.decoration)?.visible;
+  });
   if (active) {
     const values = readGeometry(active);
     for (const key of [...geometry, 'opacity']) fields.elements.namedItem(key).value = values[key];
@@ -368,18 +390,19 @@ function syncControls() {
   el('studioHelp').textContent = active?.layerStretch
     ? '拖四角等比例缩放。按住 Shift 拖四角可自由缩放，拖边缘中点可单独拉宽或拉高。'
     : '拖图层可移动。拖四角等比例缩放，按住 Shift 拖四角可自由缩放。';
-  el('studioLibraryHint').textContent = active?.layerReplaceable
+  const addAsset = el('studioAddAsset').checked || !active?.layerReplaceable;
+  el('studioLibraryHint').textContent = !addAsset
     ? '点击素材替换选中的商品图。'
-    : '先选中商品图图层，再从这里替换素材。';
+    : '点击素材添加到当前画布。';
   el('studioAssets').querySelectorAll('button').forEach((button) => {
-    button.disabled = studio.busy || !active?.layerReplaceable;
+    button.disabled = studio.busy;
     button.setAttribute('aria-pressed', String(Boolean(active?.layerReplaceable && (active.layerAsset || active.layerBaseAsset) === button.dataset.asset)));
   });
   el('studioUndo').disabled = studio.busy || studio.index <= 0;
   el('studioRedo').disabled = studio.busy || studio.index >= studio.history.length - 1;
   el('studioRestore').disabled = studio.busy || !studio.canvas || fromTemplate;
   const reconstructed = studio.data?.record.editor?.reconstructed;
-  el('studioSave').disabled = studio.busy || !!selection || !studio.canvas || (!hasChanges() && !reconstructed);
+  el('studioSave').disabled = studio.busy || !!selection || !studio.canvas || (!hasChanges() && !hasTextDraft() && !reconstructed);
 }
 
 function hasChanges() {
@@ -440,20 +463,170 @@ function loadImageUrl(url) {
 function loadPicture(file) {
   return loadImageUrl(media(file));
 }
+
+async function previewPixels(id, change, addition) {
+  const response = await fetch(endpoint, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'preview-layer', revision: studio.data.revision,
+      layer: id.replace(/^template:/, ''), change, fromTemplate, addition }),
+  });
+  if (!response.ok) throw new Error((await response.json()).error || '无法生成图层预览');
+  const url = URL.createObjectURL(await response.blob());
+  try {
+    return await loadImageUrl(url);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function objectThumbnail(object) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 48;
+  const scale = Math.min(48 / object.width, 48 / object.height);
+  canvas.getContext('2d').drawImage(object.getElement(), 0, 0, object.width * scale, object.height * scale);
+  return canvas.toDataURL();
+}
+
+function toggleLayer(object, visible) {
+  if (studio.busy) return;
+  clearSelection();
+  if (!visible && studio.canvas.getActiveObject() === object) studio.canvas.discardActiveObject();
+  commit(object, { ...readGeometry(object), visible });
+}
+
+async function addLayer(kind, value) {
+  if (studio.busy || !studio.canvas) return;
+  if (studio.canvas.getObjects().filter((object) => object.layerAddition).length >= 30) {
+    status('单次可新增 30 层，请先保存成品。', true);
+    syncControls();
+    return;
+  }
+  clearSelection();
+  studio.busy = true;
+  studio.canvas.skipTargetFind = true;
+  syncControls();
+  const project = fromTemplate ? templateProject : studio.data.record.editor;
+  const preset = kind === 'decoration' ? value : undefined;
+  const id = 'new-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  const addition = { kind, preset };
+  const labels = { badge: '简约角标', bar: '卖点色条', gradient: '渐变底板', callout: '细节标注' };
+  const sizes = { badge: [.23, .075], bar: [.53, .09], gradient: [.9, .25], callout: [.28, .13] };
+  const [wide, tall] = sizes[preset] || [.56, .15];
+  const change = { left: Math.round(project.width * .06), top: Math.round(project.height * .08),
+    width: Math.max(1, Math.round(project.width * wide)), height: Math.max(1, Math.round(project.height * tall)),
+    opacity: 100, visible: true };
+  try {
+    if (kind === 'text') change.text = { content: '输入文案', size: Math.max(8, Math.min(96, Math.round(project.width * .05))),
+      color: '#202020', bold: true, pixelWidth: change.width, pixelHeight: change.height };
+    if (kind === 'image') {
+      change.asset = value;
+      const raw = await loadPicture(value);
+      const scale = Math.min(project.width * .5 / raw.width, project.height * .5 / raw.height);
+      change.width = Math.max(1, Math.round(raw.width * scale));
+      change.height = Math.max(1, Math.round(raw.height * scale));
+    }
+    const image = await previewPixels(id, change, addition);
+    const [object] = await loadProjectLayers([{ ...change, id, kind, preset, addition, image,
+      name: labels[preset] || (kind === 'text' ? '新文字' : '素材图片'), replaceable: kind === 'image' }]);
+    object.layerImages.set(change.text ? JSON.stringify(change.text) : change.asset || '', image.getElement());
+    setGeometry(object, change);
+    setOrder([...studio.canvas.getObjects().map((item) => item.layerId), id]);
+    studio.canvas.setActiveObject(object);
+    studio.canvas.requestRenderAll();
+    remember();
+  } catch (error) {
+    status(error.message, true);
+  } finally {
+    studio.busy = false;
+    studio.canvas.skipTargetFind = false;
+    syncControls();
+    if (kind === 'text' && studio.canvas.getActiveObject()?.layerId === id) {
+      el('studioTextContent').focus();
+      el('studioTextContent').select();
+    }
+  }
+}
+
+el('studioAddText').onclick = () => addLayer('text');
+el('studioAddAsset').onchange = syncControls;
+document.querySelectorAll('[data-decoration]').forEach((input) => {
+  input.onchange = () => {
+    const preset = input.dataset.decoration;
+    const object = studio.canvas.getObjects().find((item) => item.layerPreset === preset);
+    if (object) toggleLayer(object, input.checked);
+    else if (input.checked) addLayer('decoration', preset);
+  };
+});
+
+async function applyTextDraft() {
+  const object = studio.canvas.getActiveObject();
+  if (studio.busy || !object?.layerText) return false;
+  if (!el('studioTextTools').reportValidity()) return false;
+  studio.busy = true;
+  studio.canvas.skipTargetFind = true;
+  const change = readGeometry(object);
+  const content = el('studioTextContent').value;
+  const size = el('studioTextSize').valueAsNumber;
+  const previous = object.layerTextChange || object.layerText;
+  const project = fromTemplate ? templateProject : studio.data.record.editor;
+  const longest = Math.max(...content.split('\n').map((line) => Array.from(line).length));
+  change.width = Math.min(4096, Math.max(change.width, Math.min(project.width, size * longest + (previous.badge ? 28 : 0))));
+  const rows = content.split('\n').reduce((total, line) =>
+    total + Math.max(1, Math.ceil(Array.from(line).length * size / Math.max(1, change.width - (previous.badge ? 28 : 0)))), 0);
+  change.height = Math.min(4096, Math.max(change.height, Math.ceil(size * 1.25) * rows));
+  const limit = 3 * Math.max(project.width, project.height);
+  change.width = Math.min(change.width, limit);
+  change.height = Math.min(change.height, limit);
+  change.text = { ...previous, content, size, color: el('studioTextColor').value,
+    pixelWidth: change.width, pixelHeight: change.height };
+  syncControls();
+  try {
+    const image = await previewPixels(object.layerId, change, object.layerAddition);
+    object.layerImages.set(JSON.stringify(change.text), image.getElement());
+    commit(object, change);
+    return true;
+  } catch (error) {
+    status(error.message, true);
+    return false;
+  } finally {
+    studio.busy = false;
+    studio.canvas.skipTargetFind = false;
+    syncControls();
+  }
+}
+
+el('studioTextTools').onsubmit = (event) => {
+  event.preventDefault();
+  applyTextDraft();
+};
+
+function hasTextDraft() {
+  const active = studio.canvas?.getActiveObject();
+  const text = active?.layerTextChange || active?.layerText;
+  return !!text && (el('studioTextContent').value !== text.content
+    || el('studioTextSize').valueAsNumber !== text.size
+    || el('studioTextColor').value.toLowerCase() !== text.color.toLowerCase());
+}
+
+el('studioTextTools').oninput = syncControls;
+
 async function loadLayer(layer) {
-  const image = await loadPicture(layer.file);
-  const stretch = layer.name === '模板装饰';
+  const image = layer.image || await loadPicture(layer.file);
+  const stretch = layer.name === '模板装饰' || layer.kind === 'decoration';
   image.set({
     layerId: layer.id, layerName: layer.name, selectable: !layer.locked, evented: !layer.locked,
     layerReplaceable: layer.replaceable, layerBaseAsset: layer.asset || '',
-    layerStretch: stretch, layerAsset: '',
+    layerStretch: stretch, layerAsset: '', layerImageKey: '',
+    layerText: layer.text,
+    layerAddition: layer.addition,
+    layerPreset: layer.preset,
     originX: 'left', originY: 'top', strokeWidth: 0, lockRotation: true,
     lockScalingFlip: true, lockSkewingX: true, lockSkewingY: true,
     transparentCorners: false, cornerColor: '#e8467c', borderColor: '#e8467c', cornerSize: 11,
   });
   image.layerImages = new Map([['', image.getElement()]]);
   image.setControlsVisibility({ mtr: false, mt: stretch, mb: stretch, ml: stretch, mr: stretch });
-  setGeometry(image, { ...layer, asset: '' });
+  setGeometry(image, { ...layer, asset: '', text: undefined });
   return image;
 }
 
@@ -481,7 +654,8 @@ function renderLibrary() {
     const name = document.createElement('span');
     name.textContent = button.title;
     button.append(image, name);
-    button.onclick = () => replaceProduct(file);
+    button.onclick = () => el('studioAddAsset').checked || !studio.canvas.getActiveObject()?.layerReplaceable
+      ? addLayer('image', file) : replaceProduct(file);
     grid.append(button);
   }
   syncControls();
@@ -530,7 +704,7 @@ async function loadProjectLayers(layers) {
     button.dataset.layer = layer.id;
     const thumbnail = new Image();
     thumbnail.draggable = false;
-    thumbnail.src = media(layer.file);
+    thumbnail.src = layer.file ? media(layer.file) : objectThumbnail(studio.objects.get(layer.id));
     thumbnail.alt = '';
     const name = document.createElement('span');
     name.textContent = layer.name + (layer.locked ? ' · 已锁定' : '');
@@ -540,7 +714,12 @@ async function loadProjectLayers(layers) {
     button.onclick = () => editLayer(object);
     const row = document.createElement('div');
     row.className = 'studio-layer-row';
-    row.append(button);
+    const visibility = document.createElement('input');
+    visibility.type = 'checkbox';
+    visibility.className = 'studio-layer-visibility';
+    visibility.setAttribute('aria-label', '显示' + layer.name);
+    visibility.onchange = () => toggleLayer(object, visibility.checked);
+    row.append(visibility, button);
     if (!layer.locked) {
       const actions = document.createElement('div');
       actions.className = 'studio-layer-actions';
@@ -579,6 +758,7 @@ async function show(data) {
   el('studioStageTools').classList.remove('hidden');
   el('studioHelp').classList.remove('hidden');
   el('studioLibrary').classList.remove('hidden');
+  el('studioDecorationLibrary').classList.remove('hidden');
   el('studioSize').textContent = project.width + ' × ' + project.height + ' px';
   const canvas = new fabric.Canvas('studioCanvas', {
     backgroundColor: 'rgb(' + project.background.join(',') + ')',
@@ -588,6 +768,9 @@ async function show(data) {
   setOrder(project.layers.map((layer) => layer.id));
   for (const event of ['selection:created', 'selection:updated', 'selection:cleared']) canvas.on(event, syncControls);
   canvas.on('object:modified', ({ target }) => commit(target, readGeometry(target)));
+  canvas.on('mouse:dblclick', ({ target }) => {
+    if (target?.layerText) editLayer(target, true);
+  });
   studio.saved = snapshot();
   studio.history = [studio.saved];
   studio.index = 0;
@@ -658,6 +841,7 @@ el('studioPrepare').onclick = async () => {
 };
 el('studioSave').onclick = async () => {
   if (studio.busy) return;
+  if (hasTextDraft() && !await applyTextDraft()) return;
   const saved = snapshot();
   studio.busy = true;
   const active = studio.canvas.getActiveObject();
@@ -692,6 +876,9 @@ el('studioSave').onclick = async () => {
       if (!object) continue;
       object.layerImages.set('', object.getElement());
       object.layerBaseAsset = layer.asset || '';
+      object.layerText = layer.text;
+      object.layerTextChange = null;
+      object.layerAddition = null;
       object.layerAsset = '';
       object.layerEdits = [];
       object.layerImageKey = '';
@@ -711,7 +898,7 @@ el('studioSave').onclick = async () => {
   }
 };
 window.addEventListener('beforeunload', (event) => {
-  if (hasChanges()) {
+  if (hasChanges() || hasTextDraft()) {
     event.preventDefault();
     event.returnValue = true;
   }

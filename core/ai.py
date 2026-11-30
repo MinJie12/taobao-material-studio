@@ -6,10 +6,15 @@
 """
 from __future__ import annotations
 
+import base64
+import io
+import json
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
+from PIL import Image
 
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 
@@ -91,6 +96,42 @@ def complete(prompt: str, settings: dict | None, model: str = "") -> str:
         return str((choices[0].get("message") or {}).get("content") or "") if choices else ""
     except (OSError, ValueError, requests.RequestException):
         return ""
+
+
+def match_detail_words(images: list[Image.Image], words: list[str], settings: dict) -> list[str] | None:
+    """Return supported vocabulary, or None when local vision is unavailable."""
+    cfg = normalize_settings(settings)
+    if not cfg["enabled"] or cfg["provider"] != "ollama" or not cfg["vision_model"]:
+        return None
+    try:
+        url = str(cfg["ollama_url"]).rstrip("/")
+        endpoint = urlsplit(url)
+        if endpoint.scheme not in ("http", "https") or endpoint.hostname not in ("localhost", "127.0.0.1", "::1"):
+            return None
+        encoded = []
+        for image in images:
+            buffer = io.BytesIO()
+            image.convert("RGB").save(buffer, "JPEG", quality=84)
+            encoded.append(base64.b64encode(buffer.getvalue()).decode("ascii"))
+        prompt = (
+            "这些图片来自同一商品的详情页。只判断商品主体上清楚可见的外观、版型和结构，"
+            "忽略背景、搭配物和宣传文字。不要根据竞品猜测，也不要把宣传语当成证据。"
+            '返回 JSON 对象 {"matches": ["词条"]}，只能从下列词中选择，无法确认则不选。\n'
+            + json.dumps(words, ensure_ascii=False)
+        )
+        with requests.Session() as session:
+            session.trust_env = False
+            response = session.post(url + "/api/generate", json={
+                "model": cfg["vision_model"], "prompt": prompt, "images": encoded,
+                "format": "json", "stream": False, "options": {"temperature": 0},
+            }, timeout=(3, max(20, min(float(cfg["timeout"]), 120))), allow_redirects=False)
+            response.raise_for_status()
+        result = json.loads(response.json()["response"])["matches"]
+        if isinstance(result, list):
+            return [word for word in words if word in result]
+    except (requests.RequestException, OSError, ValueError, TypeError, KeyError):
+        return None
+    return None
 
 
 def _tokens(text: str) -> list[str]:

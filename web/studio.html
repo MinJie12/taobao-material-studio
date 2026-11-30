@@ -28,6 +28,7 @@
     <aside class="studio-sidebar" aria-label="图层">
       <h2>图层</h2>
       <div class="studio-actions">
+        <button class="btn btn-sm" id="studioAddText" disabled>＋文字</button>
         <button class="btn btn-sm" id="studioRaise" disabled>上移</button>
         <button class="btn btn-sm" id="studioLower" disabled>下移</button>
       </div>
@@ -37,7 +38,15 @@
         <h2>素材库</h2>
         <p id="studioLibraryHint" class="studio-help">先选中商品图图层。</p>
         <label class="field"><span>素材分类</span><select id="studioAssetKind"></select></label>
+        <label class="checkbox"><input type="checkbox" id="studioAddAsset"> 点击素材时新增图片层</label>
         <div id="studioAssets" class="studio-assets"></div>
+      </section>
+      <section id="studioDecorationLibrary" class="studio-library-panel hidden" aria-label="装饰库">
+        <h2>可选装饰</h2>
+        <label class="checkbox"><input type="checkbox" data-decoration="badge"><span class="decoration-swatch badge"></span> 简约角标</label>
+        <label class="checkbox"><input type="checkbox" data-decoration="bar"><span class="decoration-swatch bar"></span> 卖点色条</label>
+        <label class="checkbox"><input type="checkbox" data-decoration="gradient"><span class="decoration-swatch gradient"></span> 渐变底板</label>
+        <label class="checkbox"><input type="checkbox" data-decoration="callout"><span class="decoration-swatch callout"></span> 细节标注</label>
       </section>
     </aside>
     <section class="studio-stage" aria-label="主图画布">
@@ -64,6 +73,13 @@
         <label class="field"><span>不透明度（%）</span><input type="number" name="opacity" min="0" max="100" step="1" required></label>
       </form>
       <p class="studio-help hidden" id="studioHelp"></p>
+      <form id="studioTextTools" class="studio-library-panel hidden">
+        <h2>编辑文案</h2>
+        <label class="field"><span>文字</span><textarea id="studioTextContent" maxlength="200" rows="3"></textarea></label>
+        <label class="field"><span>字号</span><input id="studioTextSize" type="number" min="8" max="240" required></label>
+        <label class="field"><span>文字颜色</span><input id="studioTextColor" type="color"></label>
+        <button class="btn btn-sm btn-secondary" type="submit">预览文案</button>
+      </form>
       <section id="studioPixelTools" class="studio-library-panel hidden" aria-label="商品图处理">
         <h2>商品图处理</h2>
         <div class="studio-actions">
